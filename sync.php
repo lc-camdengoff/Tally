@@ -6,6 +6,7 @@
  *
  *   GET  ?action=list                  →  "tally-sync 1", then a line per session: rev TAB id TAB path
  *   GET  ?action=file&id=<id>&fmt=edl  →  that session's file (edl, csv or txt), as file.php builds it
+ *   POST ?action=hello  name=<name>    →  the computer's name, for the list on Desktop sync
  *   POST ?action=disconnect            →  this computer's key stops working (reinstall, uninstall)
  *
  * 401 means the key isn't recognised or was disconnected on Desktop sync; 403
@@ -47,6 +48,15 @@ if (!fm_can_use($user, TALLY_TOOL)) {
 $userId = (int) $user['id'];
 $action = (string) ($_GET['action'] ?? '');
 $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');
+
+if ($action === 'hello') {
+    if ($method !== 'POST') {
+        header('Allow: POST');
+        tally_sync_reply(405, 'POST only.');
+    }
+    tally_name_desktop((int) $user['desktop_id'], (string) ($_POST['name'] ?? ''));
+    tally_sync_reply(200, 'Hello.');
+}
 
 if ($action === 'disconnect') {
     if ($method !== 'POST') {

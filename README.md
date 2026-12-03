@@ -110,10 +110,14 @@ sessions that changed. No admin password, nothing to package or sign.
 - **Where files go.** Mac: `~/Movies/Tally`, with a `Tally` shortcut on the
   Desktop (macOS won't let a background task write to the Desktop itself
   without a permission prompt it can't show). Windows: `Desktop\Tally`.
-  `TALLY_FOLDER=/some/path` before the command picks another folder. Each Tally
-  folder gets a folder of its own; sessions with no markers are left out.
+  `TALLY_FOLDER=/some/path` before the command picks another folder. Each
+  session gets a folder of its own holding its three files, inside a folder for
+  its Tally folder (`Tally/Easter_Shoot/Interview_A/Interview_A.edl`; a session
+  in no folder is `Tally/B-roll/B-roll.edl`). Sessions with no markers are left
+  out.
 - **What it never does:** delete. A session deleted in Tally keeps its files on
-  the computer. A renamed session or folder moves the files the helper made.
+  the computer. A renamed session or folder moves the files the helper made,
+  and takes away the old folders once they're empty.
 - **Keys.** The command holds a setup code that works once, for 30 minutes
   (`install.php`). It trades the code for the computer's own key and writes
   that straight into the helper's settings, so the key is never on screen.

@@ -81,6 +81,11 @@ PLIST_END
     ln -sfn "$FOLDER" "$HOME/Desktop/Tally" 2>/dev/null || true
   fi
 
+  # So Desktop sync lists this Mac by its own name.
+  curl -sS --max-time 20 -X POST -H "Authorization: Bearer $KEY" \
+       --data-urlencode "name=$(scutil --get ComputerName 2>/dev/null || hostname -s)" \
+       "${SERVER}sync.php?action=hello" >/dev/null 2>&1 || true
+
   echo "Fetching your saved sessions..."
   QUIET=1 /bin/bash "$APP/tally-sync.sh" || true
   if grep -q 'disconnected\|access' "$APP/sync.log" 2>/dev/null; then
