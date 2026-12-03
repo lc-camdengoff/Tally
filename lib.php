@@ -83,7 +83,8 @@ function tally_start_page(): void
 
 function tally_migrate(PDO $pdo): void
 {
-    $have = $pdo->query("SELECT to_regclass('public.tally_items') IS NOT NULL AS ok")->fetch();
+    // The newest table schema.sql makes: when it's there, so is everything before it.
+    $have = $pdo->query("SELECT to_regclass('public.tally_desktop_keys') IS NOT NULL AS ok")->fetch();
     if (!empty($have['ok'])) {
         return;
     }
@@ -781,4 +782,197 @@ function tally_saved_session(int $userId, string $id): ?array
     $row = $stmt->fetch();
     $data = $row === false ? null : json_decode((string) $row['data'], true);
     return is_array($data) ? $data : null;
+}
+
+// ---------------------------------------------------------------------------
+// Desktop sync
+//
+// A helper on someone's Mac or PC (desktop/) keeps a folder there with every
+// saved session's EDL, CSV and text list, fetched from sync.php once a minute.
+// It's set up from desktop.php: that makes a setup code, and the install
+// command trades the code once (install.php) for the computer's own key,
+// which goes straight into the helper's settings and is never shown. Only
+// hashes are kept, like the shared sign-in's Claude keys (auth/claude.php).
+// A key only reads its own person's files; it can't save, make keys or sign
+// in anywhere.
+// ---------------------------------------------------------------------------
+
+const TALLY_DESKTOP_KEY_PREFIX = 'tdk_';
+const TALLY_DESKTOP_SETUP_PREFIX = 'tds_';
+/** How long an install command works for, once made. */
+const TALLY_DESKTOP_SETUP_MINUTES = 30;
+/** Computers one person may have connected (or waiting to be). */
+const TALLY_MAX_DESKTOPS = 10;
+const TALLY_DESKTOP_OSES = ['mac' => 'Mac', 'win' => 'Windows'];
+/** The first line of sync.php's list, so a helper knows it's reading the right thing. */
+const TALLY_SYNC_HEADER = 'tally-sync 1';
+
+/** Their computers: connected ones, and ones whose install command still works. Newest first. */
+function tally_desktops(int $userId): array
+{
+    $stmt = fm_db()->prepare(
+        'SELECT id, name, os, created_at, connected_at, last_used_at, token_hash IS NOT NULL AS connected
+           FROM tally_desktop_keys
+          WHERE user_id = ? AND revoked_at IS NULL AND (token_hash IS NOT NULL OR setup_expires > now())
+          ORDER BY created_at DESC, id DESC'
+    );
+    $stmt->execute([$userId]);
+    return array_map(static function (array $r): array {
+        $r['connected'] = $r['connected'] === true || $r['connected'] === 't';
+        return $r;
+    }, $stmt->fetchAll());
+}
+
+/**
+ * Make a setup code for one computer. The return is the only time it exists in plain text.
+ *
+ * @return array{0: string, 1: string} the code and '', or '' and what's wrong
+ */
+function tally_make_desktop_setup(int $userId, string $name): array
+{
+    $name = trim((string) preg_replace('/\s+/u', ' ', $name));
+    $name = function_exists('mb_substr') ? mb_substr($name, 0, 60, 'UTF-8') : substr($name, 0, 60);
+    if ($name === '') {
+        $name = 'My computer';
+    }
+    $code = TALLY_DESKTOP_SETUP_PREFIX . bin2hex(random_bytes(20));
+    // Counted and inserted in one statement, so two posts can't both squeeze under the cap.
+    $stmt = fm_db()->prepare(
+        "INSERT INTO tally_desktop_keys (user_id, name, setup_hash, setup_expires)
+         SELECT ?::bigint, ?::text, ?::text, now() + (?::int * interval '1 minute')
+          WHERE (SELECT count(*) FROM tally_desktop_keys
+                  WHERE user_id = ?::bigint AND revoked_at IS NULL
+                    AND (token_hash IS NOT NULL OR setup_expires > now())) < ?::int
+         RETURNING id"
+    );
+    $stmt->execute([$userId, $name, hash('sha256', $code), TALLY_DESKTOP_SETUP_MINUTES, $userId, TALLY_MAX_DESKTOPS]);
+    if ($stmt->fetch() === false) {
+        return ['', 'You already have ' . TALLY_MAX_DESKTOPS . ' computers connected. Disconnect one you don’t use first.'];
+    }
+    return [$code, ''];
+}
+
+/**
+ * Trade a setup code for the computer's key, once. Null if the code is
+ * unknown, used, expired or disconnected, or its account is off.
+ */
+function tally_redeem_desktop_setup(string $code, string $os): ?string
+{
+    if (preg_match('/^' . TALLY_DESKTOP_SETUP_PREFIX . '[0-9a-f]{40}$/', $code) !== 1 || !isset(TALLY_DESKTOP_OSES[$os])) {
+        return null;
+    }
+    $key = TALLY_DESKTOP_KEY_PREFIX . bin2hex(random_bytes(32));
+    // One statement, so the same code run twice at once still makes one key.
+    $stmt = fm_db()->prepare(
+        'UPDATE tally_desktop_keys k
+            SET token_hash = ?, setup_hash = NULL, setup_expires = NULL, os = ?, connected_at = now()
+           FROM users u
+          WHERE u.id = k.user_id AND u.is_active
+            AND k.setup_hash = ? AND k.setup_expires > now() AND k.token_hash IS NULL AND k.revoked_at IS NULL
+         RETURNING k.id'
+    );
+    $stmt->execute([hash('sha256', $key), $os, hash('sha256', $code)]);
+    return $stmt->fetch() === false ? null : $key;
+}
+
+function tally_revoke_desktop(int $userId, int $id): void
+{
+    fm_db()->prepare('UPDATE tally_desktop_keys SET revoked_at = now() WHERE id = ? AND user_id = ? AND revoked_at IS NULL')
+        ->execute([$id, $userId]);
+}
+
+/** A computer disconnecting itself: reinstalled, or uninstalled. */
+function tally_revoke_desktop_key(string $key): void
+{
+    fm_db()->prepare('UPDATE tally_desktop_keys SET revoked_at = now() WHERE token_hash = ? AND revoked_at IS NULL')
+        ->execute([hash('sha256', $key)]);
+}
+
+/**
+ * The account a computer's live key belongs to, with desktop_id, or null.
+ * Whether they may use Tally is fm_can_use()'s question, as ever.
+ */
+function tally_user_by_desktop_key(string $key): ?array
+{
+    if (preg_match('/^' . TALLY_DESKTOP_KEY_PREFIX . '[0-9a-f]{64}$/', $key) !== 1) {
+        return null;
+    }
+    $stmt = fm_db()->prepare(
+        'SELECT u.*, k.id AS desktop_id
+           FROM tally_desktop_keys k
+           JOIN users u ON u.id = k.user_id
+          WHERE k.token_hash = ? AND k.revoked_at IS NULL AND u.is_active'
+    );
+    $stmt->execute([hash('sha256', $key)]);
+    $found = $stmt->fetch();
+    if ($found === false) {
+        return null;
+    }
+    // A helper asks every minute; "last used" only needs to be about right.
+    fm_db()->prepare(
+        "UPDATE tally_desktop_keys SET last_used_at = now()
+          WHERE id = ? AND (last_used_at IS NULL OR last_used_at < now() - interval '5 minutes')"
+    )->execute([(int) $found['desktop_id']]);
+    return $found;
+}
+
+/**
+ * One part of a path on the computer: the name a download is saved under
+ * (tally_file_safe()), kept short, and never one Windows won't make.
+ */
+function tally_desktop_part(string $s): string
+{
+    $s = substr(tally_file_safe($s), 0, 80);
+    $s = rtrim($s, '_-') ?: 'markers';
+    return preg_match('/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i', $s) ? '_' . $s : $s;
+}
+
+/**
+ * What a helper keeps: every saved session with markers, as [rev, id, path].
+ * The path is where its files go, "Folder/Session" without the extension:
+ * a session not in a folder sits at the top. rev changes whenever the session
+ * does, so a helper fetches only what changed; a renamed session or folder
+ * changes its path. Two sessions that would share a path (names differing in
+ * case, too: Mac and Windows don't tell those apart) get the later one's id
+ * on the end. Read from the JSON in SQL, so markers are never decoded here.
+ *
+ * @return list<array{0: int, 1: string, 2: string}>
+ */
+function tally_desktop_list(int $userId): array
+{
+    $pdo = fm_db();
+    $stmt = $pdo->prepare(
+        "SELECT id, data->>'name' AS name FROM tally_items
+          WHERE user_id = ? AND kind = 'folder' AND NOT deleted AND data IS NOT NULL"
+    );
+    $stmt->execute([$userId]);
+    $folders = [];
+    foreach ($stmt->fetchAll() as $f) {
+        $folders[(string) $f['id']] = tally_desktop_part((string) ($f['name'] ?? '') ?: 'Folder');
+    }
+    $stmt = $pdo->prepare(
+        "SELECT id, rev, data->>'name' AS name, data->>'folderId' AS folder_id
+           FROM tally_items
+          WHERE user_id = ? AND kind = 'session' AND NOT deleted AND data IS NOT NULL
+            AND jsonb_typeof(data->'markers') = 'array' AND jsonb_array_length(data->'markers') > 0
+          ORDER BY (CASE WHEN jsonb_typeof(data->'created') = 'number' THEN (data->>'created')::float8 END) NULLS FIRST, id"
+    );
+    $stmt->execute([$userId]);
+    $out = [];
+    $taken = [];
+    foreach ($stmt->fetchAll() as $s) {
+        $id = (string) $s['id'];
+        if (!tally_valid_id($id)) {
+            continue;
+        }
+        $fid = (string) ($s['folder_id'] ?? '');
+        $name = tally_desktop_part((string) ($s['name'] ?? '') ?: 'Session');
+        $path = (isset($folders[$fid]) ? $folders[$fid] . '/' : '') . $name;
+        if (isset($taken[strtolower($path)])) {
+            $path .= '_' . $id;
+        }
+        $taken[strtolower($path)] = true;
+        $out[] = [(int) $s['rev'], $id, $path];
+    }
+    return $out;
 }
