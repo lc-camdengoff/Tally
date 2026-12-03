@@ -32,6 +32,8 @@ jobs:
         run: node tests/merge-cost.mjs
       - name: Saving to the account keeps each person's sessions to their account
         run: node tests/account.mjs
+      - name: Desktop sync names files the helpers accept, and its scripts parse
+        run: node tests/desktop.mjs
 
   deploy:
     needs: test

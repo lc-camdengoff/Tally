@@ -98,6 +98,36 @@ and the account catches up when there's a connection.
 - Button layouts and settings stay on each device. A folder's buttons travel
   with the folder.
 
+## Desktop sync
+
+An editor can have every saved session's EDL, CSV and text list arrive on
+their Mac or PC by themselves, with no browser open: **Desktop sync**
+(`desktop.php`, linked from Saved sessions). They name the computer and get
+a one-line command to paste into Terminal (Mac) or PowerShell (Windows). It
+installs a small helper that checks once a minute and fetches only the
+sessions that changed. No admin password, nothing to package or sign.
+
+- **Where files go.** Mac: `~/Movies/Tally`, with a `Tally` shortcut on the
+  Desktop (macOS won't let a background task write to the Desktop itself
+  without a permission prompt it can't show). Windows: `Desktop\Tally`.
+  `TALLY_FOLDER=/some/path` before the command picks another folder. Each Tally
+  folder gets a folder of its own; sessions with no markers are left out.
+- **What it never does:** delete. A session deleted in Tally keeps its files on
+  the computer. A renamed session or folder moves the files the helper made.
+- **Keys.** The command holds a setup code that works once, for 30 minutes
+  (`install.php`). It trades the code for the computer's own key and writes
+  that straight into the helper's settings, so the key is never on screen.
+  Only hashes of either are kept (`tally_desktop_keys`, `schema.sql`). A key
+  can only read its own person's files, through `sync.php`, which takes the
+  key and never the browser's cookie. Disconnect a computer on Desktop sync;
+  reinstalling disconnects that computer's old key; each person can have 10.
+- **The helpers** are in `desktop/` (closed to the web; `install.php` fills
+  them in): `tally-sync.sh` run by a LaunchAgent on a Mac, `tally-sync.ps1`
+  started from the Startup folder on Windows. Each keeps a log, `sync.log`,
+  in `~/Library/Application Support/Tally Sync` or `%LOCALAPPDATA%\Tally Sync`,
+  beside `uninstall.sh` / `uninstall.ps1`. `node tests/desktop.mjs` checks the
+  file names and that the scripts parse.
+
 ## Deploying
 
 Pushing to `main` runs `.github/workflows/deploy.yml`, which uploads the app

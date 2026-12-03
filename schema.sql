@@ -28,3 +28,24 @@ CREATE TABLE IF NOT EXISTS tally_items (
     PRIMARY KEY (user_id, kind, id)
 );
 CREATE INDEX IF NOT EXISTS tally_items_rev_idx ON tally_items (user_id, rev);
+
+-- Desktop sync (desktop.php, sync.php): one row per computer someone has set
+-- up to keep their sessions' files in a folder. Made with a setup code, which
+-- the install command trades once for the computer's own key; only the hashes
+-- of either are kept. Disconnecting sets revoked_at rather than deleting.
+CREATE TABLE IF NOT EXISTS tally_desktop_keys (
+    id            bigserial   PRIMARY KEY,
+    user_id       bigint      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name          text        NOT NULL DEFAULT '',
+    -- Until the install command has run: the setup code's hash and when it stops working.
+    setup_hash    text        UNIQUE,
+    setup_expires timestamptz,
+    -- Once it has: the computer's key's hash.
+    token_hash    text        UNIQUE,
+    os            text        NOT NULL DEFAULT '',
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    connected_at  timestamptz,
+    last_used_at  timestamptz,
+    revoked_at    timestamptz
+);
+CREATE INDEX IF NOT EXISTS tally_desktop_keys_user_idx ON tally_desktop_keys (user_id) WHERE revoked_at IS NULL;

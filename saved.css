@@ -74,3 +74,30 @@ h2 .count {
   .sessions li { flex-direction: column; align-items: stretch; gap: 10px; padding: 14px; }
   .files { justify-content: flex-start; }
 }
+
+/* Desktop sync (desktop.php) */
+.eyebrow a { color: inherit; }
+.panel { margin-top: 8px; padding: 22px 24px; background: var(--white); border: 1px solid var(--gray-15); }
+.panel h2 { margin-bottom: 6px; }
+.panel p { margin: 0 0 12px; max-width: 70ch; }
+h3 { margin: 18px 0 4px; font-size: 15px; font-weight: 700; }
+.hint { color: var(--gray-40); font-size: 13px; }
+.folder > .hint { margin: 10px 0 0; }
+code { font-family: var(--font-mono); font-size: 12px; word-break: break-all; }
+.copy {
+  display: block; width: 100%; margin: 0 0 8px; padding: 10px 12px; resize: vertical;
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.5; word-break: break-all;
+  color: var(--black); background: var(--gray-5); border: 1px solid var(--gray-15);
+}
+.make label { display: block; margin-bottom: 4px; font-weight: 700; font-size: 13px; }
+.make .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.make input {
+  flex: 1; min-width: 200px; height: var(--control-height-sm); padding: 0 10px;
+  font: inherit; color: var(--black); background: var(--white); border: 1px solid var(--gray-20);
+}
+button.btn { cursor: pointer; }
+button.btn:disabled { opacity: 0.5; cursor: default; }
+.files { margin: 0; }
+.msg { margin: 0 0 16px; padding: 12px 16px; border: 1px solid var(--gray-15); background: var(--white); }
+.msg.bad { border-color: var(--danger); color: var(--danger); }
+.msg.good { border-left: 4px solid var(--accent); }

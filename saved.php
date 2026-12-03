@@ -44,7 +44,8 @@ tally_page_head('Saved sessions');
     <div class="eyebrow">Tally</div>
     <h1>Saved sessions</h1>
     <p class="lede">Everything you’ve saved to your account from Tally, on any device. Download a session’s
-      markers here, or <a href="./">open Tally</a> to log more.</p>
+      markers here, or <a href="./">open Tally</a> to log more. To have them arrive on your edit computer
+      by themselves, set up <a href="desktop.php">Desktop sync</a>.</p>
   </div>
 </div>
 

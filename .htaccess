@@ -1,7 +1,8 @@
 # Tally — /filmmaking/tally/
 #
-# The app is index.html. api.php is the only page that runs; sign-in is the
-# shared one in /filmmaking/auth/.
+# The app is index.html. api.php is what it talks to; saved.php, file.php and
+# desktop.php are pages; sync.php and install.php are the desktop helper's.
+# Sign-in is the shared one in /filmmaking/auth/.
 
 DirectoryIndex index.html
 
@@ -10,6 +11,10 @@ Options -Indexes
 # lib.php and schema.sql are includes, never pages.
 <IfModule mod_rewrite.c>
   RewriteEngine On
+  # sync.php reads a computer's key from Authorization, which Apache drops
+  # before PHP under CGI or FastCGI unless it's handed on like this.
+  RewriteCond %{HTTP:Authorization} .
+  RewriteRule ^ - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
   RewriteRule ^lib\.php$ - [F,L]
   RewriteRule ^schema\.sql$ - [F,L]
   RewriteRule (^|/)\. - [F,L]
