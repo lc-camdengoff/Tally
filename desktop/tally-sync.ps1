@@ -3,6 +3,7 @@
 # sign-in by a shortcut in your Startup folder (see install-win.ps1); checks
 # once a minute and fetches only sessions that changed.
 #
+# Each session gets a folder of its own, inside a folder per Tally folder.
 # Never deletes your files: a session deleted in Tally keeps its files here. A
 # renamed session or folder moves the files this made for it.
 #
@@ -78,7 +79,10 @@ function Sync-Once {
             # Only ids and paths the server makes: letters, digits, _ and -, one folder deep.
             if ($id -notmatch '^[A-Za-z0-9_-]+$' -or $rev -notmatch '^[0-9]+$' -or $path -notmatch '^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)?$') { continue }
             $old = $state[$id]
-            $base = Join-Path $cfg.folder ($path -replace '/', '\')
+            # Each session has a folder of its own, named like its files, inside its Tally folder's:
+            # path "Easter/Interview_A" is Easter\Interview_A\Interview_A.edl.
+            $dir = Join-Path $cfg.folder ($path -replace '/', '\')
+            $base = Join-Path $dir ($path -replace '^.*/', '')
             if ($old -ne $null -and "$($old.rev)" -eq $rev -and $old.path -eq $path) {
                 $have = $true
                 foreach ($ext in $exts) { if (-not (Test-Path -LiteralPath "$base.$ext")) { $have = $false } }
@@ -92,15 +96,19 @@ function Sync-Once {
                 if ($old -ne $null) { $next.Add("$id`t$($old.rev)`t$($old.path)") }   # keep what we had; try again next minute
                 continue
             }
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $base) | Out-Null
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
             foreach ($ext in $exts) { Move-Item -Force -LiteralPath (Join-Path $work "$id.$ext") -Destination "$base.$ext" }
             # Renamed: take away the files this made under the old name, unless another session has it now.
             if ($old -ne $null -and $old.path -and $old.path -ne $path -and -not $paths.ContainsKey($old.path.ToLowerInvariant())) {
-                $oldBase = Join-Path $cfg.folder ($old.path -replace '/', '\')
+                $oldDir = Join-Path $cfg.folder ($old.path -replace '/', '\')
+                $oldBase = Join-Path $oldDir ($old.path -replace '^.*/', '')
                 foreach ($ext in $exts) { Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath "$oldBase.$ext" }
-                $oldDir = Split-Path -Parent $oldBase
-                if ($oldDir -ne $cfg.folder.TrimEnd('\') -and (Test-Path -LiteralPath $oldDir) -and -not (Get-ChildItem -LiteralPath $oldDir -Force)) {
-                    Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $oldDir
+                # Its folder too, and its Tally folder's, once they're empty; never anything else.
+                foreach ($d in @($oldDir, (Split-Path -Parent $oldDir))) {
+                    if ($d.TrimEnd('\') -eq $cfg.folder.TrimEnd('\')) { break }
+                    if ((Test-Path -LiteralPath $d) -and -not (Get-ChildItem -LiteralPath $d -Force)) {
+                        Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $d
+                    } else { break }
                 }
             }
             $next.Add("$id`t$rev`t$path")

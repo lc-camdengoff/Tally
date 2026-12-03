@@ -73,6 +73,12 @@ Write-Host 'Tally desktop sync is off, and this PC is disconnected. Your Tally f
     $lnk.Description = 'Tally desktop sync'
     $lnk.Save()
 
+    # So Desktop sync lists this PC by its own name.
+    try {
+        Invoke-WebRequest -UseBasicParsing -Method Post -TimeoutSec 20 -Uri ($server + 'sync.php?action=hello') `
+            -Headers @{ Authorization = "Bearer $key" } -Body @{ name = $env:COMPUTERNAME } | Out-Null
+    } catch { }
+
     Write-Host 'Fetching your saved sessions...'
     & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script -Once
     $log = Join-Path $app 'sync.log'

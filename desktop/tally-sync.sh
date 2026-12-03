@@ -3,6 +3,7 @@
 # filmmaking account, as Resolve EDL, CSV and text list. launchd runs it once a
 # minute (see install-mac.sh); it fetches only sessions that changed.
 #
+# Each session gets a folder of its own, inside a folder per Tally folder.
 # Never deletes your files: a session deleted in Tally keeps its files here. A
 # renamed session or folder moves the files this made for it.
 #
@@ -16,6 +17,10 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 STATE="$HERE/state"
 LOG="$HERE/sync.log"
 EXTS="edl csv txt"
+
+# Each session has a folder of its own, named like its files, inside its
+# Tally folder's: PATH "Easter/Interview_A" is Easter/Interview_A/Interview_A.edl.
+base() { printf '%s/%s/%s' "$FOLDER" "$1" "${1##*/}"; }
 
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"; }
 
@@ -73,7 +78,7 @@ while IFS="$(printf '\t')" read -r rev id path; do
 
   if [ "$oldrev" = "$rev" ] && [ "$oldpath" = "$path" ]; then
     have=1
-    for ext in $EXTS; do [ -f "$FOLDER/$path.$ext" ] || have=0; done
+    for ext in $EXTS; do [ -f "$(base "$path").$ext" ] || have=0; done
     if [ "$have" = 1 ]; then printf '%s\n' "$old" >> "$WORK/state"; continue; fi
   fi
 
@@ -87,12 +92,14 @@ while IFS="$(printf '\t')" read -r rev id path; do
     continue
   fi
 
-  mkdir -p "$(dirname "$FOLDER/$path")"
-  for ext in $EXTS; do mv -f "$WORK/$id.$ext" "$FOLDER/$path.$ext"; done
+  mkdir -p "$FOLDER/$path"
+  for ext in $EXTS; do mv -f "$WORK/$id.$ext" "$(base "$path").$ext"; done
   # Renamed: take away the files this made under the old name, unless another
   # session has that name now.
   if [ -n "$oldpath" ] && [ "$oldpath" != "$path" ] && ! grep -qxF "$oldpath" "$WORK/paths"; then
-    for ext in $EXTS; do rm -f "$FOLDER/$oldpath.$ext"; done
+    for ext in $EXTS; do rm -f "$(base "$oldpath").$ext"; done
+    # Its folder too, and its Tally folder's, once they're empty: rmdir leaves anything else.
+    rmdir "$FOLDER/$oldpath" 2>/dev/null
     case "$oldpath" in */*) rmdir "$FOLDER/${oldpath%/*}" 2>/dev/null ;; esac
   fi
   printf '%s\t%s\t%s\n' "$id" "$rev" "$path" >> "$WORK/state"

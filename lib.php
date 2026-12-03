@@ -706,7 +706,8 @@ function tally_page_head(string $title): void
     $auth = empty($parts['scheme']) || empty($parts['host']) ? '' : ' ' . strtolower($parts['scheme'] . '://'
         . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : ''));
     $self = "'self'" . $auth;
-    header("Content-Security-Policy: default-src 'none'; style-src $self; font-src $self; img-src $self; "
+    // Scripts only from this folder (desktop.js), never inline.
+    header("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src $self; font-src $self; img-src $self; "
         . "form-action $self; base-uri 'none'; frame-ancestors 'none'");
     ?>
 <!DOCTYPE html>
@@ -833,7 +834,7 @@ function tally_make_desktop_setup(int $userId, string $name): array
     $name = trim((string) preg_replace('/\s+/u', ' ', $name));
     $name = function_exists('mb_substr') ? mb_substr($name, 0, 60, 'UTF-8') : substr($name, 0, 60);
     if ($name === '') {
-        $name = 'My computer';
+        $name = 'New computer';
     }
     $code = TALLY_DESKTOP_SETUP_PREFIX . bin2hex(random_bytes(20));
     // Counted and inserted in one statement, so two posts can't both squeeze under the cap.
@@ -879,6 +880,19 @@ function tally_revoke_desktop(int $userId, int $id): void
 {
     fm_db()->prepare('UPDATE tally_desktop_keys SET revoked_at = now() WHERE id = ? AND user_id = ? AND revoked_at IS NULL')
         ->execute([$id, $userId]);
+}
+
+/**
+ * The name a computer gives itself when it's set up (its Mac or Windows
+ * computer name), so Desktop sync can list it without asking for one.
+ */
+function tally_name_desktop(int $desktopId, string $name): void
+{
+    $name = trim((string) preg_replace('/[\x00-\x1f\x7f]+|\s+/u', ' ', $name));
+    $name = function_exists('mb_substr') ? mb_substr($name, 0, 60, 'UTF-8') : substr($name, 0, 60);
+    if ($name !== '') {
+        fm_db()->prepare('UPDATE tally_desktop_keys SET name = ? WHERE id = ?')->execute([$name, $desktopId]);
+    }
 }
 
 /** A computer disconnecting itself: reinstalled, or uninstalled. */
