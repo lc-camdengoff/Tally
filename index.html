@@ -1553,13 +1553,14 @@ function syncStep(startSel, useSel, step){
   if(step !== 'use') us.classList.remove('ready');
 }
 function resetCamUI(){
+  cancelAnimationFrame(camRoll); cam.lock = null;
   $('#camTC').textContent = '--:--:--:--'; $('#camSt').textContent = 'Not scanning';
   $('#camRead').classList.remove('locked'); $('#camGuide').classList.remove('locked');
   $('#camUse').disabled = true; $('#camStart').textContent = 'Start scanning'; syncStep('#camStart','#camUse','start');
   $('#camMsg').textContent = "Fit the camera's timecode inside the box";
 }
 function stopCam(){
-  cam.scanning = false;
+  cam.scanning = false; cancelAnimationFrame(camRoll);
   if(cam.stream){ cam.stream.getTracks().forEach(t=>t.stop()); cam.stream = null; $('#camVideo').srcObject = null; }
   $('#zoomRow').classList.add('hidden');
 }
@@ -1633,9 +1634,22 @@ function handleCamRead(text, t0){
     $('#camSt').textContent = 'Locked'; $('#camRead').classList.add('locked'); $('#camGuide').classList.add('locked');
     $('#camUse').disabled = false; $('#camUse').classList.add('ready'); $('#camStart').textContent = 'Scan again';
     $('#camMsg').textContent = 'Locked. Tap Use this sync.';
+    rollCamLock();
   } else {
     $('#camSt').textContent = `${agree.length} of 3 readings agree`;
   }
+}
+// Once locked the scan stops, but the readout keeps running at the camera's frame rate from the locked reading.
+let camRoll = 0;
+function rollCamLock(){
+  cancelAnimationFrame(camRoll);
+  const step = () => {
+    if(!cam.lock || cam.scanning) return;
+    const r = sheetRate();
+    $('#camTC').textContent = framesToTC(Math.floor(cam.lock.frames + (epochNow() - cam.lock.epoch)/1000*realFps(r)), r);
+    camRoll = requestAnimationFrame(step);
+  };
+  step();
 }
 $('#camUse').onclick = () => { if(cam.lock) applySync(cam.lock.frames, cam.lock.epoch, 'cam'); };
 
