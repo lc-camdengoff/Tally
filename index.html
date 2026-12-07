@@ -179,6 +179,14 @@ h1,h2,h3{margin:0;font-family:var(--font-display);font-weight:900;letter-spacing
 .mk{position:relative;height:68px;border-radius:var(--r-md);padding:10px 12px;text-align:left;font-weight:750;font-size:16px;line-height:1.15;display:flex;align-items:flex-end;overflow:hidden;transition:opacity .2s, transform .06s}
 .mk .n{position:absolute;top:8px;right:10px;font-family:var(--font-tc);font-stretch:80%;font-size:13px;font-weight:500;opacity:.75}
 .mk.off{opacity:.32}
+.take-btn{grid-column:1/-1;background:var(--panel-2);color:var(--text);border:1px solid var(--line);height:56px;align-items:center;justify-content:center;text-align:center}
+.take-btn .n{top:auto;right:auto;position:static;margin-left:8px;opacity:.6}
+.take-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.take-grid button{height:60px;border-radius:var(--r-md);background:var(--panel-2);border:1px solid var(--line);font-size:22px;font-weight:700;font-family:var(--font-tc)}
+.take-grid button.next{border-color:var(--text)}
+.take-grid button:active{background:var(--line)}
+.take-pager{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;color:var(--muted);font-family:var(--font-mono);font-size:12px}
+
 .mk:active{transform:scale(.97)}
 .mk.flash::after{content:"";position:absolute;inset:0;background:#fff;animation:flash .35s ease-out forwards}
 @keyframes flash{from{opacity:.65}to{opacity:0}}
@@ -466,6 +474,14 @@ pre.preview{background:var(--bg);border:1px solid var(--line);border-radius:var(
   <div class="grab"></div>
   <div class="sheet-head"><h2 id="moveH">Move session</h2><button class="icon-btn" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
   <div id="moveList" class="mlist"></div>
+</div>
+
+<!-- TAKE SHEET -->
+<div class="sheet hidden" id="sheet-take" role="dialog" aria-modal="true" aria-labelledby="takeH">
+  <div class="grab"></div>
+  <div class="sheet-head"><h2 id="takeH">Which take?</h2><button class="icon-btn" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+  <div class="take-pager"><button class="btn" id="takePrev" aria-label="Earlier numbers">&larr;</button><span id="takeRange"></span><button class="btn" id="takeNext" aria-label="Later numbers">&rarr;</button></div>
+  <div class="take-grid" id="takeGrid"></div>
 </div>
 
 <!-- MARKER EDIT SHEET -->
@@ -1064,7 +1080,8 @@ function renderRec(){
   // grid
   const counts = {};
   s.markers.forEach(m => { if(m.bid) counts[m.bid] = (counts[m.bid]||0)+1; });
-  $('#markGrid').innerHTML = activeButtons().map((b,i) =>
+  const takes = s.markers.filter(m => m.bid === 'take').length;
+  $('#markGrid').innerHTML = `<button class="mk take-btn ${rolling?'':'off'}" data-take="1">Take<span class="n">${takes||''}</span></button>` + activeButtons().map((b,i) =>
     `<button class="mk ${rolling?'':'off'}" data-b="${i}" style="background:${b.color};color:${inkFor(b.color)}"><span class="n">${counts[b.id]||''}</span>${esc(b.name||'Marker')}</button>`).join('');
   // log
   const ms = sortedMarkers(s), sr = rateById(s.rateId || S.sync.rateId);
@@ -1125,17 +1142,17 @@ $('#rollBtn').addEventListener('click', async e => {
 let press = null;
 $('#markGrid').addEventListener('pointerdown', e => {
   const btn = e.target.closest('.mk'); if(!btn) return;
-  press = { t: evEpoch(e), x: e.clientX, y: e.clientY, b: +btn.dataset.b, id: e.pointerId };
+  press = { t: evEpoch(e), x: e.clientX, y: e.clientY, b: btn.dataset.take ? 'take' : +btn.dataset.b, id: e.pointerId };
 });
 $('#markGrid').addEventListener('pointercancel', () => press = null);
 $('#markGrid').addEventListener('pointerup', e => {
   const pr = press; press = null;
   if(!pr || pr.id !== e.pointerId || Math.hypot(e.clientX - pr.x, e.clientY - pr.y) > 14) return;
-  addMarker(pr.b, pr.t);
+  pr.b === 'take' ? openTake(pr.t) : addMarker(pr.b, pr.t);
 });
 $('#markGrid').addEventListener('keydown', e => {
   const btn = e.target.closest('.mk');
-  if(btn && (e.key === 'Enter' || e.key === ' ')){ e.preventDefault(); addMarker(+btn.dataset.b, evEpoch(e)); }
+  if(btn && (e.key === 'Enter' || e.key === ' ')){ e.preventDefault(); btn.dataset.take ? openTake(evEpoch(e)) : addMarker(+btn.dataset.b, evEpoch(e)); }
 });
 function addMarker(bi, t){
   const s = cur();
@@ -1152,6 +1169,39 @@ function addMarker(bi, t){
     forgetMarker(s, m); saveSessions(); renderRec();
   });
 }
+
+// Take button: the moment is stamped when Take is tapped; the number is picked in the popup.
+const TAKE_COLOR = '#3b82f6', TAKE_PAGE = 12;
+let takeT = 0, takeBase = 1;
+function nextTakeNo(s){
+  return s.markers.reduce((a,m) => { const k = m.bid === 'take' && /^Take (\d+)$/.exec(m.name); return k ? Math.max(a, +k[1]) : a; }, 0) + 1;
+}
+function drawTake(){
+  const nx = nextTakeNo(cur());
+  $('#takeRange').textContent = `${takeBase}\u2013${takeBase + TAKE_PAGE - 1}`;
+  $('#takePrev').disabled = takeBase <= 1;
+  $('#takeGrid').innerHTML = Array.from({length:TAKE_PAGE}, (_,i) => takeBase + i)
+    .map(n => `<button data-n="${n}" class="${n===nx?'next':''}">${n}</button>`).join('');
+}
+function openTake(t){
+  const s = cur();
+  if(s.status !== 'rolling'){ toast(isEnded(s) ? 'This session has ended. Start a new session to log more markers.' : 'Start the session first.'); return; }
+  takeT = t; takeBase = Math.floor((nextTakeNo(s) - 1) / TAKE_PAGE) * TAKE_PAGE + 1;
+  drawTake(); openSheet('take');
+}
+$('#takePrev').onclick = () => { takeBase = Math.max(1, takeBase - TAKE_PAGE); drawTake(); };
+$('#takeNext').onclick = () => { takeBase += TAKE_PAGE; drawTake(); };
+$('#takeGrid').addEventListener('click', e => {
+  const b = e.target.closest('[data-n]'); if(!b) return;
+  const s = cur();
+  if(s.status !== 'rolling' || (s.rateId && s.rateId !== S.sync.rateId)){ closeSheet(); return; }
+  const m = { id:uid(), frames: Math.floor(framesAt(takeT)), name:`Take ${b.dataset.n}`, color:TAKE_COLOR, bid:'take', note:'', u: Date.now() };
+  s.markers.push(m); saveSessions(); closeSheet();
+  if(navigator.vibrate) navigator.vibrate(12);
+  renderRec();
+  const idx = sortedMarkers(s).indexOf(m) + 1;
+  toast(`${idx}. ${m.name} at ${framesToTC(m.frames, rateById(s.rateId))}`, 'Undo', () => { forgetMarker(s, m); saveSessions(); renderRec(); });
+});
 
 $('#markLog').addEventListener('click', e => { const b = e.target.closest('[data-mid]'); if(b) openMarker(b.dataset.mid); });
 $('#recBack').onclick = () => { const s = cur(); S.folderId = s && s.folderId && folderById(s.folderId) ? s.folderId : null; show('home'); };
