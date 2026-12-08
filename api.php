@@ -8,6 +8,10 @@
  *   GET  ?action=me                 →  {user, csrf}, or 401 {login_url}
  *   GET  ?action=changes&since=N    →  {items, cursor, more}  what changed after N
  *   POST ?action=save   {items}     →  {saved, stale, rejected}
+ *   GET  ?action=clock              →  {now, clock}  the leader phone's clock, if one was set
+ *   POST ?action=clock  {clock}     →  {now, clock}  a leader phone sets it
+ *
+ * `now` is server time in ms, so phones can work out how far their own clocks are from it.
  *
  * changes and save take &as=<username>, and answer 409 wrong_account when the
  * cookie is someone else's.
@@ -107,6 +111,23 @@ if ($action === 'save') {
         tally_reply(['error' => 'bad_request'], 400);
     }
     tally_reply(tally_save($userId, $items));
+}
+
+if ($action === 'clock') {
+    if ($method === 'POST') {
+        $given = $_SERVER['HTTP_X_SLATE_CSRF'] ?? null;
+        if (!fm_check_csrf(is_string($given) ? $given : null)) {
+            tally_reply(['error' => 'bad_csrf'], 403);
+        }
+        $raw = file_get_contents('php://input', false, null, 0, 4097);
+        $body = $raw === false || strlen($raw) > 4096 ? null : json_decode($raw, true);
+        if (!is_array($body) || !is_array($body['clock'] ?? null) || !tally_clock_set($userId, $body['clock'])) {
+            tally_reply(['error' => 'bad_request'], 400);
+        }
+    } elseif ($method !== 'GET') {
+        tally_reply(['error' => 'bad_request'], 405);
+    }
+    tally_reply(['now' => tally_now_ms(), 'clock' => tally_clock_get($userId)]);
 }
 
 tally_reply(['error' => 'unknown_action'], 404);

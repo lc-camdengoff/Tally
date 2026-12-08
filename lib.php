@@ -84,7 +84,7 @@ function tally_start_page(): void
 function tally_migrate(PDO $pdo): void
 {
     // The newest table schema.sql makes: when it's there, so is everything before it.
-    $have = $pdo->query("SELECT to_regclass('public.tally_desktop_keys') IS NOT NULL AS ok")->fetch();
+    $have = $pdo->query("SELECT to_regclass('public.tally_clock') IS NOT NULL AS ok")->fetch();
     if (!empty($have['ok'])) {
         return;
     }
@@ -512,6 +512,64 @@ const TALLY_RATES = [
     '48' => ['48', 48, false], '50' => ['50', 50, false], '59.94' => ['59.94 NDF', 60, false],
     '59.94df' => ['59.94 DF', 60, true], '60' => ['60', 60, false],
 ];
+
+// ---------------------------------------------------------------------------
+// The leader's clock. One phone syncs to the camera (the leader) and the person's
+// other phones (followers) take its clock from here. Times are server time, so the
+// phones' own clocks needn't agree.
+// ---------------------------------------------------------------------------
+
+function tally_now_ms(): int
+{
+    return (int) round(microtime(true) * 1000);
+}
+
+/** @return array<string, mixed>|null the clock as the app reads it, or null if none was set */
+function tally_clock_get(int $userId): ?array
+{
+    $stmt = fm_db()->prepare('SELECT frames, at_ms, rate_id, source, device, name, seq, (extract(epoch FROM saved_at) * 1000)::bigint AS saved_ms FROM tally_clock WHERE user_id = ?');
+    $stmt->execute([$userId]);
+    $row = $stmt->fetch();
+    if (!$row) {
+        return null;
+    }
+    return ['frames' => (float) $row['frames'], 'atMs' => (int) $row['at_ms'], 'rateId' => (string) $row['rate_id'],
+            'source' => (string) $row['source'], 'device' => (string) $row['device'], 'name' => (string) $row['name'],
+            'seq' => (int) $row['seq'], 'savedMs' => (int) $row['saved_ms']];
+}
+
+/**
+ * Take a leader's clock. Refused (false) if it isn't a clock the app could have made.
+ * @param array<string, mixed> $c
+ */
+function tally_clock_set(int $userId, array $c): bool
+{
+    $frames = $c['frames'] ?? null;
+    $atMs = $c['atMs'] ?? null;
+    $rate = $c['rateId'] ?? null;
+    $source = $c['source'] ?? null;
+    $device = $c['device'] ?? null;
+    $name = $c['name'] ?? '';
+    if ((!is_int($frames) && !is_float($frames)) || !is_finite((float) $frames) || $frames < 0 || $frames > 6e6
+        || !is_int($atMs) || $atMs < 0
+        || !is_string($rate) || !isset(TALLY_RATES[$rate])
+        || !is_string($source) || !in_array($source, ['cam', 'ltc', 'man', 'tod'], true)
+        || !is_string($device) || !preg_match('/^[A-Za-z0-9_-]{4,64}$/', $device)
+        || !is_string($name)) {
+        return false;
+    }
+    $name = mb_substr($name, 0, 60);
+    $stmt = fm_db()->prepare(
+        'INSERT INTO tally_clock (user_id, frames, at_ms, rate_id, source, device, name)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (user_id) DO UPDATE
+            SET frames = EXCLUDED.frames, at_ms = EXCLUDED.at_ms, rate_id = EXCLUDED.rate_id,
+                source = EXCLUDED.source, device = EXCLUDED.device, name = EXCLUDED.name,
+                seq = tally_clock.seq + 1, saved_at = now()'
+    );
+    $stmt->execute([$userId, (float) $frames, $atMs, $rate, $source, $device, $name]);
+    return true;
+}
 
 /** index.html's RESOLVE_COLORS, in its order: the first of two equally near wins. */
 const TALLY_RESOLVE_COLORS = [

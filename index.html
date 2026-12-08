@@ -185,6 +185,8 @@ h1,h2,h3{margin:0;font-family:var(--font-display);font-weight:900;letter-spacing
 .take-grid button{height:60px;border-radius:var(--r-md);background:var(--panel-2);border:1px solid var(--line);font-size:22px;font-weight:700;font-family:var(--font-tc)}
 .take-grid button.next{border-color:var(--text)}
 .take-grid button:active{background:var(--line)}
+.sheet.following #syncControls,.sheet.following [data-pane]{display:none!important}
+.role-st{margin:10px 0 0;color:var(--muted);font-size:14px}
 .take-pager{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;color:var(--muted);font-family:var(--font-mono);font-size:12px}
 
 .mk:active{transform:scale(.97)}
@@ -321,7 +323,7 @@ pre.preview{background:var(--bg);border:1px solid var(--line);border-radius:var(
   <section class="clock-card">
     <button class="pill" data-open="sync" id="homePill"><span class="dot"></span><span class="lbl"></span><span class="age"></span></button>
     <div class="tc-mid" id="homeTC">--:--:--:--</div>
-    <div class="row"><button class="btn primary block" data-open="sync">Sync to camera</button></div>
+    <div class="row"><button class="btn primary block" data-open="sync" id="homeSyncBtn">Sync to camera</button></div>
   </section>
   <div class="list-head">
     <h2 id="listH">Sessions</h2>
@@ -378,6 +380,16 @@ pre.preview{background:var(--bg);border:1px solid var(--line);border-radius:var(
   <div class="grab"></div>
   <div class="sheet-head"><h2 id="syncH">Sync timecode</h2><button class="icon-btn" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
   <section>
+    <h3>This phone</h3>
+    <div class="seg" id="roleSeg">
+      <button data-role="solo" aria-pressed="true">On its own</button>
+      <button data-role="leader" aria-pressed="false">Leader</button>
+      <button data-role="follower" aria-pressed="false">Follower</button>
+    </div>
+    <p class="role-st" id="roleSt"></p>
+  </section>
+
+  <section id="syncControls">
     <div class="field"><label for="syncRate">Frame rate</label><select class="input" id="syncRate"></select></div>
     <div class="seg" id="syncTabs">
       <button data-tab="cam" aria-pressed="true">Camera</button>
@@ -714,7 +726,7 @@ function todAnchor(rateId){
 const clockRate = () => rateById(S.sync.rateId);
 function framesAt(epoch){ return S.sync.frames + (epoch - S.sync.epoch) / 1000 * realFps(clockRate()) + S.settings.offset; }
 const framesNow = () => framesAt(epochNow());
-const SRC_LABEL = { cam:'Camera', ltc:'Audio LTC', man:'Manual', tod:'Time of day' };
+const SRC_LABEL = { cam:'Camera', ltc:'Audio LTC', man:'Manual', tod:'Time of day', lead:'Leader' };
 function ageText(ms){ const m = Math.floor(ms/60000); if(m < 1) return 'now'; if(m < 60) return m+'m'; const h = Math.floor(m/60); return h+'h'+(m%60? ' '+(m%60)+'m':''); }
 function renderPills(){
   const age = epochNow() - S.sync.at, stale = S.sync.source !== 'tod' && age > 4*3600e3;
@@ -1383,6 +1395,7 @@ function rateOptions(sel){
 }
 function setClockRate(id){
   if(id === S.sync.rateId) return true;
+  if(role() === 'follower'){ toast('This phone follows the leader, which sets the frame rate.'); return false; }
   const live = S.sessions.find(s => s.status === 'rolling');
   if(live && live.markers.length && live.rateId !== id){
     toast(`End “${live.name}” first. Its markers were logged at ${rateById(live.rateId).label}.`);
@@ -1399,6 +1412,7 @@ function setClockRate(id){
   }
   if(live) live.rateId = id;
   saveSync(); saveSessions(); renderPills(); lastF = null;
+  if(role() === 'leader'){ Clk.dirty = true; clockTick(); }
   if(S.view === 'rec') renderRec();
   if($('#ticks').childElementCount !== r.base) $('#ticks').innerHTML = '<i></i>'.repeat(r.base);
   requestAnimationFrame(fitReadout);
@@ -1481,6 +1495,7 @@ $('#addButton').onclick = () => {
 let syncTab = 'cam';
 function sheetRate(){ return rateById($('#syncRate').value); }
 function openSync(){
+  renderRole();
   $('#syncRate').innerHTML = rateOptions(S.sync.rateId);
   renderOffset(); setTab(syncTab);
   openSheet('sync', stopSyncInputs);
@@ -1507,6 +1522,7 @@ function applySync(frames, epoch, source){
   S.sync = { frames, epoch, rateId: r.id, source, at: epochNow() };
   saveSync(); closeSheet(); renderPills(); if(S.view === 'rec') renderRec();
   lastF = null;
+  if(role() === 'leader'){ Clk.dirty = true; clockTick(); }
   toast(`Synced to ${SRC_LABEL[source].toLowerCase()} at ${framesToTC(Math.floor(framesNow()), r)}`);
 }
 function stopSyncInputs(){ stopCam(); stopLtc(); }
@@ -2305,6 +2321,81 @@ async function loadNav(){
 window.addEventListener('online', loadNav);
 document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') loadNav(); });
 
+// ================= Leader and follower phones =================
+// Two phones on one account can share one clock. The leader is the phone that syncs to the camera;
+// it sends its clock to the account, and a follower takes it and keeps it rolling at the frame rate.
+// The clock goes up as "frame N at server time T", and each phone works out how far its own clock
+// is from the server's (half the round trip, on every request), so the phones needn't agree on
+// the time of day. A follower still has its own fine offset.
+const Clk = { offset: 0, seq: 0, dirty: false, busy: false, state: '', at: 0 };
+const role = () => S.settings.role === 'leader' || S.settings.role === 'follower' ? S.settings.role : 'solo';
+function deviceId(){ if(!S.settings.device){ S.settings.device = uid(); saveSettings(); } return S.settings.device; }
+async function clockApi(clock){
+  const t0 = epochNow();
+  const j = await acctApi('clock', { query: acctAs(), body: clock ? { clock } : undefined });
+  Clk.offset = j.now - (t0 + epochNow()) / 2;   // add to this phone's time to get the server's
+  return j;
+}
+async function publishClock(){
+  await clockApi();   // a fresh reading of the offset first
+  const s = S.sync;
+  await clockApi({ frames: s.frames, atMs: Math.round(s.epoch + Clk.offset), rateId: s.rateId, source: s.source, device: deviceId(), name: '' });
+}
+async function followClock(){
+  const j = await clockApi(), c = j.clock;
+  if(!c){ Clk.state = 'waiting'; return; }
+  Clk.state = 'ok';
+  const rate = RATES.some(r => r.id === c.rateId);
+  if(!rate || !Number.isFinite(c.frames) || !Number.isFinite(c.atMs)){ Clk.state = 'error'; return; }
+  if(c.seq === Clk.seq && S.sync.source === 'lead') return;
+  Clk.seq = c.seq;
+  S.sync = { frames: c.frames, epoch: c.atMs - Clk.offset, rateId: c.rateId, source: 'lead',
+    at: Number.isFinite(c.savedMs) ? Math.min(epochNow(), c.savedMs - Clk.offset) : epochNow() };
+  const live = S.sessions.find(x => x.status === 'rolling');
+  saveSync(); renderPills(); lastF = null;
+  if(S.view === 'rec' && !openId) renderRec();
+  if(live && live.rateId !== c.rateId && live.markers.length) toast('The leader is at ' + rateById(c.rateId).label + ', but “' + live.name + '” was logged at ' + rateById(live.rateId).label + '.');
+}
+async function clockTick(){
+  if(role() === 'solo' || Clk.busy || Acct.state !== 'in'){ renderRole(); return; }
+  Clk.busy = true;
+  try{
+    if(role() === 'leader'){ if(Clk.dirty && S.sync.source !== 'lead'){ await publishClock(); } Clk.dirty = false; Clk.state = 'ok'; }
+    else await followClock();
+  }catch(e){
+    Clk.state = e.status ? 'error' : 'offline';
+    if(e.status === 403 || e.status === 409) acctSync();   // a stale sign-in; this checks it again
+  }finally{ Clk.busy = false; Clk.at = Date.now(); renderRole(); }
+}
+function renderRole(){
+  const r = role();
+  $$('#roleSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.role === r));
+  $('#sheet-sync').classList.toggle('following', r === 'follower');
+  $('#homeSyncBtn').textContent = r === 'follower' ? 'Following the leader' : 'Sync to camera';
+  const signedIn = Acct.state === 'in';
+  let t = 'Syncs on its own, like before. Make one phone the leader and the others its followers to share one clock.';
+  if(r !== 'solo' && !signedIn) t = 'Sign in to your filmmaking account in Settings. Leader and follower phones talk through it.';
+  else if(r === 'leader') t = Clk.state === 'offline' ? 'Offline. The clock goes to your follower phones when there’s a connection.'
+    : Clk.state === 'error' ? 'Couldn’t send the clock. Tally keeps trying.'
+    : Clk.dirty ? 'Sending the clock…' : 'Leading. Sync this phone to the camera and your other phones signed in to this account (set to Follower) take its clock.';
+  else if(r === 'follower') t = Clk.state === 'waiting' ? 'Waiting for the leader. On the leader phone, set it to Leader and sync it to the camera.'
+    : Clk.state === 'offline' ? 'Offline. The clock keeps running; it updates when there’s a connection.'
+    : Clk.state === 'error' ? 'Couldn’t reach your account. Tally keeps trying.'
+    : S.sync.source === 'lead' ? 'Following the leader at ' + clockRate().label + '. If the leader syncs again, this phone follows.' : 'Looking for the leader…';
+  $('#roleSt').textContent = t;
+}
+function setRole(r){
+  if(r === role()) return;
+  if(r !== 'solo' && Acct.state !== 'in'){ toast('Sign in to your filmmaking account in Settings to lead or follow.'); return; }
+  S.settings.role = r; saveSettings(); Clk.state = ''; Clk.seq = 0;
+  Clk.dirty = r === 'leader' && S.sync.source !== 'lead';
+  if(r === 'follower') stopSyncInputs();
+  renderRole(); clockTick();
+}
+$('#roleSeg').onclick = e => { const b = e.target.closest('[data-role]'); if(b) setRole(b.dataset.role); };
+setInterval(() => { if(document.visibilityState === 'visible') clockTick(); }, 3000);
+document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') clockTick(); });
+
 // ================= Boot =================
 (async function boot(){
   const [st, sy, ss, fs, ls] = await Promise.all([Store.get('tally:settings'), Store.get('tally:sync'), Store.get('tally:sessions'), Store.get('tally:folders'), Store.get('tally:layouts')]);
@@ -2325,7 +2416,7 @@ document.addEventListener('visibilitychange', () => { if(document.visibilityStat
   if(rolling){ S.currentId = rolling.id; S.folderId = rolling.folderId && folderById(rolling.folderId) ? rolling.folderId : null; show('rec'); keepAwake(true); } else show('home');
   requestAnimationFrame(frameLoop);
   renderNav(await Store.get('tally:nav')); loadNav();
-  acctSync();
+  acctSync(); renderRole();
 })();
 </script>
 </body></html>

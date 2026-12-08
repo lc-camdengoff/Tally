@@ -49,3 +49,18 @@ CREATE TABLE IF NOT EXISTS tally_desktop_keys (
     revoked_at    timestamptz
 );
 CREATE INDEX IF NOT EXISTS tally_desktop_keys_user_idx ON tally_desktop_keys (user_id) WHERE revoked_at IS NULL;
+
+-- The clock a leader phone has synced to the camera, for a person's follower
+-- phones to take. One row per person. `at_ms` is server time (ms) at which the
+-- clock read `frames`, so phones with slightly different clocks agree on it.
+CREATE TABLE IF NOT EXISTS tally_clock (
+    user_id   bigint           PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    frames    double precision NOT NULL,
+    at_ms     bigint           NOT NULL,
+    rate_id   text             NOT NULL,
+    source    text             NOT NULL,
+    device    text             NOT NULL,
+    name      text             NOT NULL DEFAULT '',
+    seq       bigint           NOT NULL DEFAULT 1,
+    saved_at  timestamptz      NOT NULL DEFAULT now()
+);
