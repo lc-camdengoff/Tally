@@ -2330,10 +2330,11 @@ document.addEventListener('visibilitychange', () => { if(document.visibilityStat
 // ================= Lock Screen controls =================
 // Opt-in. A web app can't draw on the Lock Screen or in the Dynamic Island, but it can show up as
 // "Now Playing": while a session is live, a silent looping sound plays so iOS shows a media card.
-// The card says what was logged last, and its Next and Previous buttons log the first and second
-// marker buttons, so a marker can go in with the phone locked. The silence is needed for iOS to
+// The card's title is the running timecode (redrawn once a second, so its frames are a snapshot),
+// and its three buttons, Previous, Play/Pause and Next, log the first three marker buttons, so a
+// marker can go in with the phone locked. iOS draws the buttons' icons; Tally can't relabel them. The silence is needed for iOS to
 // show the card at all. Off by default; it can clash with other audio and with LTC listening.
-const LS = { audio: null, url: '', want: false };
+const LS = { audio: null, url: '', want: false, timer: 0 };
 const lsSupported = () => 'mediaSession' in navigator && typeof Audio !== 'undefined';
 const lsOn = () => !!S.settings.lockScreen && lsSupported();
 function silentWavUrl(){
@@ -2358,12 +2359,12 @@ function lsPlay(){
   return LS.audio.paused ? LS.audio.play() : Promise.resolve();
 }
 function lsStop(){
-  LS.want = false;
+  LS.want = false; clearInterval(LS.timer); LS.timer = 0;
   if(LS.audio) LS.audio.pause();
   if(!lsSupported()) return;
   const ms = navigator.mediaSession;
   ms.metadata = null; ms.playbackState = 'none';
-  for(const a of ['nexttrack', 'previoustrack', 'play', 'pause']) try{ ms.setActionHandler(a, null); }catch(e){}
+  for(const a of ['nexttrack', 'previoustrack', 'play', 'pause', 'seekbackward', 'seekforward', 'seekto']) try{ ms.setActionHandler(a, null); }catch(e){}
 }
 function lsMark(bi){
   const s = lsLive(); if(!s) return;
@@ -2371,21 +2372,30 @@ function lsMark(bi){
   S.currentId = s.id;
   addMarker(bi, t);
 }
+// The card's text: the timecode now, then the last marker and the session.
+function lsMeta(){
+  const s = lsLive(); if(!s || !lsOn()) return;
+  const last = sortedMarkers(s).slice(-1)[0], n = s.markers.length;
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: framesToTC(Math.floor(framesNow()), clockRate()),
+    artist: last ? `${n}. ${last.name} · ${n} marker${n === 1 ? '' : 's'}` : 'Live, no markers yet',
+    album: `${s.name} · ${rateById(s.rateId || S.sync.rateId).label} fps` });
+}
 function updateLockScreen(){
   if(!lsSupported()) return;
   const s = lsLive();
   if(!lsOn() || !s){ if(LS.want || (LS.audio && !LS.audio.paused)) lsStop(); return; }
-  const ms = navigator.mediaSession, last = sortedMarkers(s).slice(-1)[0], n = s.markers.length;
-  ms.metadata = new MediaMetadata({
-    title: last ? `${n}. ${last.name}` : 'Live, no markers yet',
-    artist: `${s.name} · ${n} marker${n === 1 ? '' : 's'}`,
-    album: `Tally · ${rateById(s.rateId || S.sync.rateId).label} fps` });
-  const bs = activeButtons();
-  for(const [act, bi] of [['nexttrack', 0], ['previoustrack', 1]]){
-    try{ ms.setActionHandler(act, bs[bi] ? () => lsMark(bi) : null); }catch(e){}
-  }
-  // Play and Pause aren't markers; keep the card alive instead of letting it go quiet.
-  for(const act of ['play', 'pause']) try{ ms.setActionHandler(act, () => { if(LS.audio && LS.audio.paused) LS.audio.play().catch(() => {}); }); }catch(e){}
+  const ms = navigator.mediaSession;
+  lsMeta();
+  if(!LS.timer) LS.timer = setInterval(lsMeta, 1000);
+  const bs = activeButtons(), mark = bi => bs[bi] ? () => lsMark(bi) : null;
+  // Left to right on the card: Previous, Play/Pause, Next. Play and Pause both log the middle
+  // button; the handler stops iOS pausing the silence, so the card stays.
+  const acts = [['previoustrack', mark(0)], ['play', mark(1)], ['pause', mark(1)], ['nexttrack', mark(2)],
+    // Without these, iOS can show skip-back and skip-ahead buttons in place of Previous and Next.
+    ['seekbackward', null], ['seekforward', null], ['seekto', null]];
+  for(const [act, fn] of acts) try{ ms.setActionHandler(act, fn); }catch(e){}
+  try{ ms.setPositionState(); }catch(e){}   // no scrubber for a one-second loop
   ms.playbackState = 'playing';
   if(!LS.audio || LS.audio.paused) lsPlay().catch(() => {});   // may need a tap first; lsRetry() covers it
 }
@@ -2399,9 +2409,9 @@ function renderLockScreenSetting(){
   $$('#lsSeg button').forEach(b => b.setAttribute('aria-pressed', (b.dataset.ls === '1') === on));
   const bs = activeButtons();
   $('#lsHint').textContent = !lsSupported() ? 'This browser can’t show Now Playing controls.'
-    : 'While a session is live, shows a Now Playing card on the Lock Screen with the last marker. Next logs “'
-      + ((bs[0] && bs[0].name) || 'the first button') + '” and Previous logs “' + ((bs[1] && bs[1].name) || 'the second button')
-      + '”. Plays a silent sound to do it, so it can interrupt music and LTC listening.';
+    : 'While a session is live, shows a Now Playing card on the Lock Screen with the timecode and the last marker. Its buttons log, left to right: '
+      + [0, 1, 2].map(i => '\u201c' + ((bs[i] && bs[i].name) || 'button ' + (i + 1)) + '\u201d').join(', ')
+      + '. Plays a silent sound to do it, so it can interrupt music and LTC listening.';
 }
 $('#lsSeg').onclick = e => {
   const b = e.target.closest('[data-ls]'); if(!b) return;
