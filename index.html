@@ -442,6 +442,11 @@ pre.preview{background:var(--bg);border:1px solid var(--line);border-radius:var(
     <p class="hint">Match your camera's project frame rate. Use DF only if the camera's timecode is set to drop frame (shown with a semicolon, like 01:00:00;00).</p>
   </section>
   <section>
+    <h3>Lock Screen controls</h3>
+    <div class="seg" id="lsSeg"><button data-ls="0" aria-pressed="true">Off</button><button data-ls="1" aria-pressed="false">On</button></div>
+    <p class="hint" id="lsHint"></p>
+  </section>
+  <section>
     <h3>Offline</h3>
     <p class="offline-st" id="offlineSt">Checking…</p>
   </section>
@@ -1104,6 +1109,7 @@ function renderRec(){
       ${m.note?`<span class="note">${esc(m.note)}</span>`:''}</button></li>`).reverse().join('')
     : `<li class="log-empty">${rolling ? 'Tap a button to drop a marker at the current timecode.' : ended ? 'This session ended with no markers.' : 'Start the session, then tap a button to drop a marker.'}</li>`;
   $('#afterStop').classList.toggle('hidden', !(ended && ms.length));
+  updateLockScreen();
   // ticks
   const base = clockRate().base;
   if($('#ticks').childElementCount !== base) $('#ticks').innerHTML = '<i></i>'.repeat(base);
@@ -1175,7 +1181,7 @@ function addMarker(bi, t){
   s.markers.push(m); saveSessions();
   if(navigator.vibrate) navigator.vibrate(12);
   renderRec();
-  const nb = $(`.mk[data-b="${bi}"]`); nb.classList.add('flash'); setTimeout(()=>nb.classList.remove('flash'), 360);
+  const nb = $(`.mk[data-b="${bi}"]`); if(nb){ nb.classList.add('flash'); setTimeout(()=>nb.classList.remove('flash'), 360); }
   const idx = sortedMarkers(s).indexOf(m) + 1;
   toast(`${idx}. ${m.name} at ${framesToTC(m.frames, rateById(s.rateId))}`, 'Undo', () => {
     forgetMarker(s, m); saveSessions(); renderRec();
@@ -1427,7 +1433,7 @@ function applyTheme(){
   $$('#themeSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.themeSet === S.settings.theme));
 }
 function renderSettings(){
-  applyTheme();
+  applyTheme(); renderLockScreenSetting();
   renderOffline(); renderAccount();
   $('#setRate').innerHTML = rateOptions(S.sync.rateId);
   const BS = activeButtons();
@@ -2320,6 +2326,90 @@ async function loadNav(){
 }
 window.addEventListener('online', loadNav);
 document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') loadNav(); });
+
+// ================= Lock Screen controls =================
+// Opt-in. A web app can't draw on the Lock Screen or in the Dynamic Island, but it can show up as
+// "Now Playing": while a session is live, a silent looping sound plays so iOS shows a media card.
+// The card says what was logged last, and its Next and Previous buttons log the first and second
+// marker buttons, so a marker can go in with the phone locked. The silence is needed for iOS to
+// show the card at all. Off by default; it can clash with other audio and with LTC listening.
+const LS = { audio: null, url: '', want: false };
+const lsSupported = () => 'mediaSession' in navigator && typeof Audio !== 'undefined';
+const lsOn = () => !!S.settings.lockScreen && lsSupported();
+function silentWavUrl(){
+  // One second of 8-bit, 8 kHz silence.
+  const n = 8000, b = new Uint8Array(44 + n), v = new DataView(b.buffer);
+  const w = (o, t) => { for(let i = 0; i < t.length; i++) b[o + i] = t.charCodeAt(i); };
+  w(0, 'RIFF'); v.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, n, true); v.setUint32(28, n, true);
+  v.setUint16(32, 1, true); v.setUint16(34, 8, true); w(36, 'data'); v.setUint32(40, n, true);
+  b.fill(128, 44);
+  return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+}
+const lsLive = () => S.sessions.find(x => x.status === 'rolling') || null;
+function lsPlay(){
+  if(!LS.audio){
+    LS.url = silentWavUrl(); LS.audio = new Audio(LS.url); LS.audio.loop = true;
+    LS.audio.setAttribute('playsinline', '');
+    // If iOS pauses it (a call, the mic opening for LTC), take it back once things settle.
+    LS.audio.addEventListener('pause', () => { if(LS.want && lsOn() && lsLive()) setTimeout(() => { if(LS.want && LS.audio.paused) LS.audio.play().catch(() => {}); }, 800); });
+  }
+  LS.want = true;
+  return LS.audio.paused ? LS.audio.play() : Promise.resolve();
+}
+function lsStop(){
+  LS.want = false;
+  if(LS.audio) LS.audio.pause();
+  if(!lsSupported()) return;
+  const ms = navigator.mediaSession;
+  ms.metadata = null; ms.playbackState = 'none';
+  for(const a of ['nexttrack', 'previoustrack', 'play', 'pause']) try{ ms.setActionHandler(a, null); }catch(e){}
+}
+function lsMark(bi){
+  const s = lsLive(); if(!s) return;
+  const t = epochNow();
+  S.currentId = s.id;
+  addMarker(bi, t);
+}
+function updateLockScreen(){
+  if(!lsSupported()) return;
+  const s = lsLive();
+  if(!lsOn() || !s){ if(LS.want || (LS.audio && !LS.audio.paused)) lsStop(); return; }
+  const ms = navigator.mediaSession, last = sortedMarkers(s).slice(-1)[0], n = s.markers.length;
+  ms.metadata = new MediaMetadata({
+    title: last ? `${n}. ${last.name}` : 'Live, no markers yet',
+    artist: `${s.name} · ${n} marker${n === 1 ? '' : 's'}`,
+    album: `Tally · ${rateById(s.rateId || S.sync.rateId).label} fps` });
+  const bs = activeButtons();
+  for(const [act, bi] of [['nexttrack', 0], ['previoustrack', 1]]){
+    try{ ms.setActionHandler(act, bs[bi] ? () => lsMark(bi) : null); }catch(e){}
+  }
+  // Play and Pause aren't markers; keep the card alive instead of letting it go quiet.
+  for(const act of ['play', 'pause']) try{ ms.setActionHandler(act, () => { if(LS.audio && LS.audio.paused) LS.audio.play().catch(() => {}); }); }catch(e){}
+  ms.playbackState = 'playing';
+  if(!LS.audio || LS.audio.paused) lsPlay().catch(() => {});   // may need a tap first; lsRetry() covers it
+}
+// Starting audio needs a tap. A session started or restored without one gets it on the next tap.
+function lsRetry(){
+  if(lsOn() && lsLive() && (!LS.audio || LS.audio.paused)) lsPlay().catch(() => {});
+}
+document.addEventListener('pointerdown', lsRetry, true);
+function renderLockScreenSetting(){
+  const on = lsOn();
+  $$('#lsSeg button').forEach(b => b.setAttribute('aria-pressed', (b.dataset.ls === '1') === on));
+  const bs = activeButtons();
+  $('#lsHint').textContent = !lsSupported() ? 'This browser can’t show Now Playing controls.'
+    : 'While a session is live, shows a Now Playing card on the Lock Screen with the last marker. Next logs “'
+      + ((bs[0] && bs[0].name) || 'the first button') + '” and Previous logs “' + ((bs[1] && bs[1].name) || 'the second button')
+      + '”. Plays a silent sound to do it, so it can interrupt music and LTC listening.';
+}
+$('#lsSeg').onclick = e => {
+  const b = e.target.closest('[data-ls]'); if(!b) return;
+  if(!lsSupported()){ toast('This browser can’t show Now Playing controls.'); return; }
+  S.settings.lockScreen = b.dataset.ls === '1'; saveSettings(); renderLockScreenSetting();
+  if(S.settings.lockScreen){ if(lsLive()) lsPlay().catch(() => toast('Tap again to turn on Lock Screen controls.')); updateLockScreen(); }
+  else lsStop();
+};
 
 // ================= Leader and follower phones =================
 // Two phones on one account can share one clock. The leader is the phone that syncs to the camera;
